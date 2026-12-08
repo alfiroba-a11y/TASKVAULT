@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 let mongoose = null, Payment = null, User = null, Video = null, Withdrawal = null, PlatformSetting = null, databaseReady = false, databaseError = 'MongoDB is not configured.';
-let cachedPlatformSettings = { launchDate: '2027-03-27', earningsUnlockOpen: true };
+let cachedPlatformSettings = { launchDate: '2027-03-27', depositsOpen: true };
 try {
   ({ default: mongoose } = await import('mongoose'));
   const paymentSchema = new mongoose.Schema({
@@ -37,7 +37,7 @@ try {
     amount: Number, grossAmount: Number, feeAmount: Number, status: { type: String, default: 'Pending', index: true }, createdAt: { type: Date, default: Date.now }, processedAt: Date
   }, { collection: 'withdrawals', versionKey: false });
   Withdrawal = mongoose.model('TaskVaultWithdrawal', withdrawalSchema);
-  const platformSettingSchema = new mongoose.Schema({ key: { type: String, required: true, unique: true }, launchDate: { type: String, required: true }, earningsUnlockOpen: { type: Boolean, default: true } }, { collection: 'platform_settings', versionKey: false });
+  const platformSettingSchema = new mongoose.Schema({ key: { type: String, required: true, unique: true }, launchDate: { type: String, required: true }, depositsOpen: { type: Boolean, default: true } }, { collection: 'platform_settings', versionKey: false });
   PlatformSetting = mongoose.model('TaskVaultPlatformSetting', platformSettingSchema);
   mongoose.connection.on('connected', () => { databaseReady = true; databaseError = null; console.log(`MongoDB connected (${process.env.MONGO_DB_NAME || 'task_vault'})`); });
   mongoose.connection.on('disconnected', () => { databaseReady = false; databaseError = 'MongoDB disconnected.'; console.warn(databaseError); });
@@ -94,7 +94,7 @@ const taskTitles = [
   'Find a product in a digital catalog','Explore a neighborhood service','Tell us what you value in a bank','Choose a home office upgrade','Try a quick entertainment poll','Discover a local restaurant menu','Share your reading preferences','Explore a digital safety checklist','Choose your favorite product color','Complete a short customer experience survey',
   'Explore a new fitness tracker','Choose a favorite learning topic','Review a travel essentials list','Discover a local savings offer','Try a quick digital skills quiz','Share your preferred music app','Browse a sustainable home guide','Compare two meal delivery ideas','Vote on a new community feature','Explore a small business spotlight'
 ];
-const TASKS = taskTitles.map((title, i) => ({ id: `task-${String(i + 1).padStart(2, '0')}`, title, category: categories[i % categories.length], amount: [0.12, 0.18, 0.25, 0.30, 0.45, 0.60, 0.75][i % 7], duration: `${2 + (i % 6)} min`, icon: ['📝', '🔎', '✨', '🛍️', '💡', '🎯', '🌱', '📱', '🎧', '🌍'][i % 10], desc: `A short sponsored ${categories[i % categories.length].toLowerCase()} activity. Explore the content and complete the task to receive the listed reward.` }));
+const TASKS = []; // Only admin-published videos are available as earnable tasks.
 const nairobiDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 function publicMember(user) { return { id: user._id, name: user.name, email: user.email, status: user.status, humanVerified: Boolean(user.humanVerified), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
 async function getPlatformSettings() {
@@ -103,7 +103,7 @@ async function getPlatformSettings() {
   if (saved) {
     const launchDate = saved.launchDate === '2027-02-26' ? '2027-03-27' : saved.launchDate;
     if (launchDate !== saved.launchDate) await PlatformSetting.updateOne({ _id: saved._id }, { $set: { launchDate } });
-    cachedPlatformSettings = { launchDate, earningsUnlockOpen: Boolean(saved.earningsUnlockOpen) };
+    cachedPlatformSettings = { launchDate, depositsOpen: saved.depositsOpen !== false };
   }
   return { ...cachedPlatformSettings };
 }
@@ -322,7 +322,6 @@ const server = createServer(async (req, res) => {
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to request a withdrawal.' });
       if (!requireHuman(user, res)) return;
       const settings = await getPlatformSettings();
-      if (!settings.earningsUnlockOpen) return json(res, 403, { error: 'Earnings unlock is currently closed.' });
       if (Date.now() < Date.parse(`${settings.launchDate}T00:00:00+03:00`)) return json(res, 403, { error: `Withdrawal requests open on ${settings.launchDate}.` });
       if (!user.walletMethod || !user.walletAddress) return json(res, 400, { error: 'Link a payout method in Wallets before requesting a withdrawal.' });
       const input = JSON.parse((await body(req)).toString('utf8')), grossAmount = Number(input.amount);
@@ -347,8 +346,8 @@ const server = createServer(async (req, res) => {
       if (!requireModels(res, PlatformSetting)) return;
       const input = JSON.parse((await body(req)).toString('utf8')), launchDate = String(input.launchDate || '');
       const validDate = /^\d{4}-\d{2}-\d{2}$/.test(launchDate) && !Number.isNaN(Date.parse(`${launchDate}T12:00:00Z`)) && new Date(`${launchDate}T12:00:00Z`).toISOString().slice(0, 10) === launchDate;
-      if (!validDate || typeof input.earningsUnlockOpen !== 'boolean') return json(res, 400, { error: 'Choose a valid launch date and lock state.' });
-      const settings = { launchDate, earningsUnlockOpen: input.earningsUnlockOpen };
+      if (!validDate || typeof input.depositsOpen !== 'boolean') return json(res, 400, { error: 'Choose a valid launch date and deposit button state.' });
+      const settings = { launchDate, depositsOpen: input.depositsOpen };
       await PlatformSetting.findOneAndUpdate({ key: 'global' }, { $set: { key: 'global', ...settings } }, { upsert: true, new: true, setDefaultsOnInsert: true });
       cachedPlatformSettings = settings; return json(res, 200, settings);
     }
@@ -418,6 +417,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { status: databaseReady ? 'ok' : 'degraded', database: databaseReady, databaseName: process.env.MONGO_DB_NAME || 'task_vault', databaseMessage: databaseError, hashpayConfigured: Boolean(process.env.HASHPAY_API_KEY && process.env.HASHPAY_ACCOUNT_ID), webhookConfigured: Boolean(process.env.HASHPAY_WEBHOOK_SECRET) });
     if (req.method === 'POST' && url.pathname === '/api/payments/prompt') {
       if (!requireDatabase(res)) return;
+      if (!(await getPlatformSettings()).depositsOpen) return json(res, 403, { error: 'M-Pesa deposits are currently paused.' });
       if (!process.env.HASHPAY_API_KEY || !process.env.HASHPAY_ACCOUNT_ID || !process.env.HASHPAY_WEBHOOK_SECRET || !(process.env.PUBLIC_BASE_URL || process.env.HASHPAY_WEBHOOK_URL)) return json(res, 503, { error: 'Payment service settings are incomplete.' });
       if (limited(req.socket.remoteAddress || 'unknown')) return json(res, 429, { error: 'Too many payment prompts. Try again in a minute.' });
       const input = JSON.parse((await body(req)).toString('utf8'));
