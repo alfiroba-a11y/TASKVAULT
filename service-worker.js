@@ -1,5 +1,5 @@
-const CACHE = 'task-vault-shell-v14';
-const SHELL = ['/', '/app.js?v=20261208-5', '/manifest.webmanifest', '/task-vault-icon.svg', '/task-vault-icon-192.png', '/task-vault-icon-512.png', '/task-vault-mark.png', '/task-vault-logo.png'];
+const CACHE = 'task-vault-shell-v15';
+const SHELL = ['/', '/app.js?v=20261208-6', '/manifest.webmanifest', '/task-vault-icon.svg', '/task-vault-icon-192.png', '/task-vault-icon-512.png', '/task-vault-mark.png', '/task-vault-logo.png'];
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(Promise.all([caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))), self.clients.claim()])));
 self.addEventListener('fetch', event => {
