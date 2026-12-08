@@ -1,7 +1,7 @@
-const CACHE = 'task-vault-shell-v10';
-const SHELL = ['/', '/app.js', '/manifest.webmanifest', '/task-vault-icon.svg', '/task-vault-icon-192.png', '/task-vault-icon-512.png'];
-self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL))));
-self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key))))));
+const CACHE = 'task-vault-shell-v11';
+const SHELL = ['/', '/app.js?v=20261208-2', '/manifest.webmanifest', '/task-vault-icon.svg', '/task-vault-icon-192.png', '/task-vault-icon-512.png', '/task-vault-mark.png', '/task-vault-logo.png'];
+self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())));
+self.addEventListener('activate', event => event.waitUntil(Promise.all([caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))), self.clients.claim()])));
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/webhooks/')) return;

@@ -26,7 +26,7 @@ try {
   }, { collection: 'members', versionKey: false });
   User = mongoose.model('TaskVaultMember', userSchema);
   const videoSchema = new mongoose.Schema({
-    title: { type: String, required: true, trim: true }, description: { type: String, default: '' }, videoUrl: { type: String, required: true },
+    title: { type: String, required: true, trim: true }, description: { type: String, default: '' }, videoUrl: { type: String, required: true }, category: { type: String, default: 'Entertainment' }, provider: { type: String, default: 'file' },
     watchReward: { type: Number, required: true, min: 0 }, quizReward: { type: Number, default: 0, min: 0 },
     questions: { type: [{ prompt: String, answer: String }], default: [] }, status: { type: String, default: 'Draft' }, createdAt: { type: Date, default: Date.now }
   }, { collection: 'videos', versionKey: false });
@@ -123,7 +123,7 @@ async function initiatePrompt({ amount, phone, reference }) {
   });
   const result = await response.json().catch(() => ({}));
   const accepted = result.success === true || result.success === 'true' || String(result.ResponseCode) === '0';
-  if (!response.ok || !accepted) throw new Error(result.message || result.ResponseDescription || 'HashPay did not accept the prompt.');
+  if (!response.ok || !accepted) throw new Error(String(result.message || result.ResponseDescription || 'The payment request was not accepted.').replace(/hashpay/ig, 'Task Vault'));
   return result;
 }
 const server = createServer(async (req, res) => {
@@ -313,11 +313,25 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/videos') {
       if (!requireModels(res, Video)) return;
-      const input = JSON.parse((await body(req)).toString('utf8')), title = String(input.title || '').trim().slice(0, 120), description = String(input.description || '').trim().slice(0, 2000), videoUrl = String(input.videoUrl || '').trim();
-      let validUrl = false; try { const parsed = new URL(videoUrl); validUrl = parsed.protocol === 'https:'; } catch {}
+      const input = JSON.parse((await body(req)).toString('utf8')), title = String(input.title || '').trim().slice(0, 120), description = String(input.description || '').trim().slice(0, 2000), rawVideoUrl = String(input.videoUrl || '').trim(), category = String(input.category || 'Entertainment');
+      let parsed; try { parsed = new URL(rawVideoUrl); } catch {}
+      const isTikTok = Boolean(parsed && parsed.protocol === 'https:' && /(^|\.)tiktok\.com$/i.test(parsed.hostname));
+      let tiktokId = isTikTok && (parsed.pathname.match(/\/video\/(\d+)/)?.[1] || parsed.pathname.match(/\/player\/v1\/(\d+)/)?.[1]);
+      if (isTikTok && !tiktokId) {
+        try {
+          const resolved = await fetch(rawVideoUrl, { redirect: 'follow', signal: AbortSignal.timeout(8000) });
+          await resolved.body?.cancel();
+          const finalUrl = new URL(resolved.url);
+          if (finalUrl.protocol === 'https:' && /(^|\.)tiktok\.com$/i.test(finalUrl.hostname)) tiktokId = finalUrl.pathname.match(/\/video\/(\d+)/)?.[1] || finalUrl.pathname.match(/\/player\/v1\/(\d+)/)?.[1];
+        } catch {}
+      }
+      const directFile = Boolean(parsed && parsed.protocol === 'https:' && /\.(mp4|webm)(?:$|\?)/i.test(parsed.href));
+      const videoUrl = isTikTok && tiktokId ? `https://www.tiktok.com/player/v1/${tiktokId}?controls=1&progress_bar=1&play_button=1&timestamp=1` : rawVideoUrl;
+      const validUrl = isTikTok ? Boolean(tiktokId) : directFile;
+      const allowedCategories = ['Survey', 'Discovery', 'Lifestyle', 'Shopping', 'Learning', 'Entertainment', 'Community', 'Technology', 'Travel', 'Food'];
       const watchReward = Number(input.watchReward), quizReward = Number(input.quizReward || 0), questions = Array.isArray(input.questions) ? input.questions.slice(0, 5).map(q => ({ prompt: String(q.prompt || '').trim().slice(0, 500), answer: String(q.answer || '').trim().slice(0, 200) })).filter(q => q.prompt && q.answer) : [];
-      if (title.length < 2 || !validUrl || !Number.isFinite(watchReward) || watchReward < 0 || watchReward > 100 || !Number.isFinite(quizReward) || quizReward < 0 || quizReward > 100) return json(res, 400, { error: 'Add a title, a direct HTTPS video URL, and valid reward rates from $0 to $100.' });
-      const video = await Video.create({ title, description, videoUrl, watchReward, quizReward, questions, status: 'Live' }); return json(res, 201, video);
+      if (title.length < 2 || !validUrl || !allowedCategories.includes(category) || !Number.isFinite(watchReward) || watchReward < 0 || watchReward > 100 || !Number.isFinite(quizReward) || quizReward < 0 || quizReward > 100) return json(res, 400, { error: 'Add a title, an MP4/WebM or TikTok URL, a category, and valid reward rates from $0 to $100.' });
+      const video = await Video.create({ title, description, videoUrl, category, provider: isTikTok ? 'tiktok' : 'file', watchReward, quizReward, questions, status: 'Live' }); return json(res, 201, video);
     }
     const videoAdminRoute = url.pathname.match(/^\/api\/admin\/videos\/([\w-]+)$/);
     if (req.method === 'PATCH' && videoAdminRoute) {
@@ -360,7 +374,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { status: databaseReady ? 'ok' : 'degraded', database: databaseReady, databaseName: process.env.MONGO_DB_NAME || 'task_vault', databaseMessage: databaseError, hashpayConfigured: Boolean(process.env.HASHPAY_API_KEY && process.env.HASHPAY_ACCOUNT_ID), webhookConfigured: Boolean(process.env.HASHPAY_WEBHOOK_SECRET) });
     if (req.method === 'POST' && url.pathname === '/api/payments/prompt') {
       if (!requireDatabase(res)) return;
-      if (!process.env.HASHPAY_API_KEY || !process.env.HASHPAY_ACCOUNT_ID || !process.env.HASHPAY_WEBHOOK_SECRET || !(process.env.PUBLIC_BASE_URL || process.env.HASHPAY_WEBHOOK_URL)) return json(res, 503, { error: 'HashPay environment settings are incomplete.' });
+      if (!process.env.HASHPAY_API_KEY || !process.env.HASHPAY_ACCOUNT_ID || !process.env.HASHPAY_WEBHOOK_SECRET || !(process.env.PUBLIC_BASE_URL || process.env.HASHPAY_WEBHOOK_URL)) return json(res, 503, { error: 'Payment service settings are incomplete.' });
       if (limited(req.socket.remoteAddress || 'unknown')) return json(res, 429, { error: 'Too many payment prompts. Try again in a minute.' });
       const input = JSON.parse((await body(req)).toString('utf8'));
       const amount = Math.round(Number(input.amount));
