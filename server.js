@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 let mongoose = null, Payment = null, User = null, Video = null, Withdrawal = null, PlatformSetting = null, databaseReady = false, databaseError = 'MongoDB is not configured.';
-let cachedPlatformSettings = { launchDate: '2027-02-26', earningsUnlockOpen: true };
+let cachedPlatformSettings = { launchDate: '2027-03-27', earningsUnlockOpen: true };
 try {
   ({ default: mongoose } = await import('mongoose'));
   const paymentSchema = new mongoose.Schema({
@@ -100,7 +100,11 @@ function publicMember(user) { return { id: user._id, name: user.name, email: use
 async function getPlatformSettings() {
   if (!databaseReady || !PlatformSetting) return { ...cachedPlatformSettings };
   const saved = await PlatformSetting.findOne({ key: 'global' }).lean();
-  if (saved) cachedPlatformSettings = { launchDate: saved.launchDate, earningsUnlockOpen: Boolean(saved.earningsUnlockOpen) };
+  if (saved) {
+    const launchDate = saved.launchDate === '2027-02-26' ? '2027-03-27' : saved.launchDate;
+    if (launchDate !== saved.launchDate) await PlatformSetting.updateOne({ _id: saved._id }, { $set: { launchDate } });
+    cachedPlatformSettings = { launchDate, earningsUnlockOpen: Boolean(saved.earningsUnlockOpen) };
+  }
   return { ...cachedPlatformSettings };
 }
 function requireHuman(user, res) { if (user.humanVerified) return true; json(res, 403, { error: 'Complete the face scan before using earning features.' }); return false; }
