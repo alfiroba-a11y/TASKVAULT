@@ -17,7 +17,7 @@ try {
   }, { collection: 'payments', versionKey: false });
   Payment = mongoose.model('TaskVaultPayment', paymentSchema);
   const userSchema = new mongoose.Schema({
-    name: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    name: { type: String, required: true, trim: true }, username: { type: String, lowercase: true, trim: true, index: { unique: true, sparse: true } }, email: { type: String, required: true, unique: true, lowercase: true, trim: true }, profilePhoto: String, profilePhotoUpdatedAt: Date,
     passwordSalt: { type: String, required: true }, passwordHash: { type: String, required: true }, referralCode: { type: String, required: true, unique: true },
     referredBy: String, status: { type: String, default: 'Active' }, humanVerified: { type: Boolean, default: false }, humanVerifiedAt: Date, kycName: String, kycStatus: { type: String, default: 'Not submitted' }, kycSubmittedAt: Date, kycPassedAt: Date, kycRewardedAt: Date, kycFront: mongoose.Schema.Types.Mixed, kycBack: mongoose.Schema.Types.Mixed, kycFrontUploaded: { type: Boolean, default: false }, kycBackUploaded: { type: Boolean, default: false }, balance: { type: Number, default: 0 }, earned: { type: Number, default: 0 }, walletMethod: String, walletAddress: String, walletOwnerName: String,
     points: { type: Number, default: 100 }, streak: { type: Number, default: 0 }, checkinDate: String, referrals: { type: Number, default: 0 },
@@ -118,7 +118,7 @@ const taskTitles = [
 ];
 const TASKS = []; // Only admin-published videos are available as earnable tasks.
 const nairobiDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
-function publicMember(user) { return { id: user._id, name: user.name, email: user.email, status: user.status, humanVerified: Boolean(user.humanVerified), kycName: user.kycName || '', kycStatus: user.kycStatus || 'Not submitted', kycSubmittedAt: user.kycSubmittedAt || null, kycPassedAt: user.kycPassedAt || null, kycRewarded: Boolean(user.kycRewardedAt), hasKycFront: Boolean(user.kycFrontUploaded || user.kycFront?.ciphertext), hasKycBack: Boolean(user.kycBackUploaded || user.kycBack?.ciphertext), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', walletOwnerName: user.walletOwnerName || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
+function publicMember(user) { return { id: user._id, name: user.kycName || user.name, username: user.username || '', email: user.email, hasProfilePhoto: Boolean(user.profilePhoto), profilePhotoUpdatedAt: user.profilePhotoUpdatedAt || null, status: user.status, humanVerified: Boolean(user.humanVerified), kycName: user.kycName || '', kycStatus: user.kycStatus || 'Not submitted', kycSubmittedAt: user.kycSubmittedAt || null, kycPassedAt: user.kycPassedAt || null, kycRewarded: Boolean(user.kycRewardedAt), hasKycFront: Boolean(user.kycFrontUploaded || user.kycFront?.ciphertext), hasKycBack: Boolean(user.kycBackUploaded || user.kycBack?.ciphertext), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', walletOwnerName: user.walletOwnerName || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
 async function getPlatformSettings() {
   if (!databaseReady || !PlatformSetting) return { ...cachedPlatformSettings };
   const saved = await PlatformSetting.findOne({ key: 'global' }).lean();
@@ -254,9 +254,10 @@ const server = createServer(async (req, res) => {
       if (!requireModels(res, User)) return;
       if (!process.env.SESSION_SECRET) return json(res, 503, { error: 'Account creation with encrypted ID uploads needs a persistent SESSION_SECRET configured in the deployment environment.' });
       const input = JSON.parse((await body(req, 3 * 1024 * 1024)).toString('utf8'));
-      const name = String(input.name || '').trim().slice(0, 80), email = String(input.email || '').trim().toLowerCase(), password = String(input.password || '');
+      const email = String(input.email || '').trim().toLowerCase(), password = String(input.password || '');
       const kycName = String(input.kycName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
-      if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8) return json(res, 400, { error: 'Enter your name, a valid email, and a password of at least 8 characters.' });
+      const name = kycName;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8) return json(res, 400, { error: 'Enter a valid email and a password of at least 8 characters.' });
       if (kycName.length < 2) return json(res, 400, { error: 'Enter your full legal name as shown on your ID.' });
       let kycFront, kycBack;
       try { kycFront = encryptKycImage(input.kycFront); kycBack = encryptKycImage(input.kycBack); }
@@ -284,16 +285,30 @@ const server = createServer(async (req, res) => {
       setSession(res, req, 'tv_session', { uid: String(user._id) }); return json(res, 200, { user: publicMember(user) });
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') { clearSession(res, req, 'tv_session'); return json(res, 200, { ok: true }); }
+    if (req.method === 'GET' && url.pathname === '/api/profile/photo') {
+      if (!requireModels(res, User)) return;
+      const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid).select('+profilePhoto') : null;
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to view this profile photo.' });
+      const match = String(user.profilePhoto || '').match(/^data:image\/jpeg;base64,([a-z\d+/=]+)$/i);
+      if (!match) return json(res, 404, { error: 'No profile photo is set.' });
+      const bytes = Buffer.from(match[1], 'base64'); res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Length': bytes.length }); return res.end(bytes);
+    }
     if (req.method === 'PATCH' && url.pathname === '/api/profile') {
       if (!requireModels(res, User)) return;
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to update your profile.' });
       const input = JSON.parse((await body(req)).toString('utf8'));
-      if (input.name !== undefined) {
-        const name = String(input.name || '').trim().slice(0, 80);
-        if (name.length < 2) return json(res, 400, { error: 'Your name must contain at least 2 characters.' });
-        if (['Pending', 'Passed'].includes(user.kycStatus) && name !== user.name) return json(res, 403, { error: 'Your account name is locked while KYC is pending or passed.' });
-        user.name = name;
+      if (input.username !== undefined) {
+        const username = String(input.username || '').trim().replace(/^@+/, '').toLowerCase();
+        if (username && !/^[a-z0-9_.]{3,24}$/.test(username)) return json(res, 400, { error: 'Username must be 3–24 characters using letters, numbers, dots, or underscores.' });
+        if (username && await User.exists({ username, _id: { $ne: user._id } })) return json(res, 409, { error: 'That username is already in use.' });
+        user.username = username || undefined;
+      }
+      if (input.profilePhoto !== undefined) {
+        const photo = String(input.profilePhoto || '');
+        if (!photo) { user.profilePhoto = undefined; user.profilePhotoUpdatedAt = undefined; }
+        else if (!/^data:image\/jpeg;base64,[a-z\d+/=]+$/i.test(photo) || photo.length > 520_000) return json(res, 400, { error: 'Choose a JPEG profile photo smaller than 380 KB.' });
+        else { user.profilePhoto = photo; user.profilePhotoUpdatedAt = new Date(); }
       }
       if (input.newPassword) {
         const current = scryptSync(String(input.currentPassword || ''), user.passwordSalt, 64), expected = Buffer.from(user.passwordHash, 'hex');
@@ -516,7 +531,7 @@ const server = createServer(async (req, res) => {
       if (!requireModels(res, Video)) return; await Video.deleteOne({ _id: videoAdminRoute[1] }); return json(res, 200, { ok: true });
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/users') {
-      if (!requireModels(res, User)) return; const users = await User.find().sort({ createdAt: -1 }).select('-passwordHash -passwordSalt -kycFront -kycBack').lean(); return json(res, 200, users.map(user => ({ ...user, hasKycFront: Boolean(user.kycFrontUploaded), hasKycBack: Boolean(user.kycBackUploaded) })));
+      if (!requireModels(res, User)) return; const users = await User.find().sort({ createdAt: -1 }).select('-passwordHash -passwordSalt -kycFront -kycBack -profilePhoto').lean(); return json(res, 200, users.map(user => ({ ...user, name: user.kycName || user.name, hasKycFront: Boolean(user.kycFrontUploaded), hasKycBack: Boolean(user.kycBackUploaded) })));
     }
     const userAdminRoute = url.pathname.match(/^\/api\/admin\/users\/([\w-]+)$/);
     if (req.method === 'PATCH' && userAdminRoute) {
