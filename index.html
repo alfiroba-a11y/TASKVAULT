@@ -86,4 +86,15 @@
  .adminwrap{width:calc(100% - 20px)}
  .admin-title>button{width:100%}
 }
-</style><script src="/app.js?v=20261209-5"></script></body></html>
+.tv-welcome{grid-template-columns:1fr;min-height:unset;padding-block:clamp(42px,8vw,92px)}
+.tv-welcome-copy{max-width:880px}
+.tv-welcome-copy h1{max-width:820px}
+.stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+.tv-chat-thread{height:min(34vh,300px);min-height:150px;padding:10px;gap:7px}
+.tv-chat-message.from-member{align-self:flex-end;background:#e8f6ed;border-color:#d3eadd}
+.tv-chat-message.from-support{align-self:flex-start;background:#fff;border-color:var(--line)}
+.tv-chat-meta small{font-size:10px;color:#849188}
+.tv-attachment{display:inline-flex;align-items:center;gap:6px;max-width:100%}
+.tv-attachment svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:760px){.tv-chat-thread{height:min(32vh,260px);min-height:140px}}
+</style><script src="/app.js?v=20261209-6"></script></body></html>
