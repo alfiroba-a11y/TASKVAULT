@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,7 @@ try {
   const userSchema = new mongoose.Schema({
     name: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     passwordSalt: { type: String, required: true }, passwordHash: { type: String, required: true }, referralCode: { type: String, required: true, unique: true },
-    referredBy: String, status: { type: String, default: 'Active' }, humanVerified: { type: Boolean, default: false }, humanVerifiedAt: Date, kycName: String, kycStatus: { type: String, default: 'Not submitted' }, kycSubmittedAt: Date, kycPassedAt: Date, kycRewardedAt: Date, balance: { type: Number, default: 0 }, earned: { type: Number, default: 0 }, walletMethod: String, walletAddress: String, walletOwnerName: String,
+    referredBy: String, status: { type: String, default: 'Active' }, humanVerified: { type: Boolean, default: false }, humanVerifiedAt: Date, kycName: String, kycStatus: { type: String, default: 'Not submitted' }, kycSubmittedAt: Date, kycPassedAt: Date, kycRewardedAt: Date, kycFront: mongoose.Schema.Types.Mixed, kycBack: mongoose.Schema.Types.Mixed, kycFrontUploaded: { type: Boolean, default: false }, kycBackUploaded: { type: Boolean, default: false }, balance: { type: Number, default: 0 }, earned: { type: Number, default: 0 }, walletMethod: String, walletAddress: String, walletOwnerName: String,
     points: { type: Number, default: 100 }, streak: { type: Number, default: 0 }, checkinDate: String, referrals: { type: Number, default: 0 },
     completedTasks: { type: [String], default: [] }, taskAttempts: { type: [{ taskId: String, attemptId: String, startedAt: Date, expiresAt: Date, expected: String }], default: [] }, completedVideos: { type: [String], default: [] }, completedQuizzes: { type: [String], default: [] }, shareDate: String,
     activity: { type: [mongoose.Schema.Types.Mixed], default: [{ icon: '🎉', title: 'Welcome to Task Vault', meta: 'Just now', amount: '+ 100 points' }] },
@@ -69,6 +69,23 @@ function json(res, status, body) { res.writeHead(status, { 'Content-Type': 'appl
 function requireDatabase(res) { if (databaseReady && Payment) return true; json(res, 503, { error: 'Payment data is temporarily unavailable. The app is online and will retry MongoDB.', detail: databaseError }); return false; }
 function requireModels(res, model) { if (databaseReady && model) return true; json(res, 503, { error: 'Account and rewards data are temporarily unavailable. Please try again shortly.' }); return false; }
 const sessionSecret = process.env.SESSION_SECRET || randomBytes(32).toString('hex');
+// KYC images are encrypted before MongoDB storage using a key derived from the persistent session secret.
+// Keep SESSION_SECRET stable across deployments to retain access to pending identity submissions.
+const kycEncryptionKey = createHash('sha256').update('TaskVault KYC image encryption v1:').update(sessionSecret).digest();
+function encryptKycImage(dataUrl) {
+  const match = String(dataUrl || '').match(/^data:image\/jpeg;base64,([a-z\d+/=]+)$/i);
+  if (!match) throw new Error('Upload the front and back as JPEG images.');
+  const bytes = Buffer.from(match[1], 'base64');
+  if (!bytes.length || bytes.length > 1024 * 1024) throw new Error('Each ID image must be 1 MB or smaller after compression.');
+  const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', kycEncryptionKey, iv), ciphertext = Buffer.concat([cipher.update(bytes), cipher.final()]);
+  return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64'), mime: 'image/jpeg' };
+}
+function decryptKycImage(image) {
+  if (!image?.iv || !image?.tag || !image?.ciphertext) throw new Error('This account has no stored ID image.');
+  const decipher = createDecipheriv('aes-256-gcm', kycEncryptionKey, Buffer.from(image.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(image.tag, 'base64'));
+  return Buffer.concat([decipher.update(Buffer.from(image.ciphertext, 'base64')), decipher.final()]);
+}
 function signedToken(data) { const payload = Buffer.from(JSON.stringify(data)).toString('base64url'); return `${payload}.${createHmac('sha256', sessionSecret).update(payload).digest('base64url')}`; }
 function readToken(req, cookieName) {
   const raw = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
@@ -101,7 +118,7 @@ const taskTitles = [
 ];
 const TASKS = []; // Only admin-published videos are available as earnable tasks.
 const nairobiDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
-function publicMember(user) { return { id: user._id, name: user.name, email: user.email, status: user.status, humanVerified: Boolean(user.humanVerified), kycName: user.kycName || '', kycStatus: user.kycStatus || 'Not submitted', kycSubmittedAt: user.kycSubmittedAt || null, kycPassedAt: user.kycPassedAt || null, kycRewarded: Boolean(user.kycRewardedAt), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', walletOwnerName: user.walletOwnerName || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
+function publicMember(user) { return { id: user._id, name: user.name, email: user.email, status: user.status, humanVerified: Boolean(user.humanVerified), kycName: user.kycName || '', kycStatus: user.kycStatus || 'Not submitted', kycSubmittedAt: user.kycSubmittedAt || null, kycPassedAt: user.kycPassedAt || null, kycRewarded: Boolean(user.kycRewardedAt), hasKycFront: Boolean(user.kycFrontUploaded || user.kycFront?.ciphertext), hasKycBack: Boolean(user.kycBackUploaded || user.kycBack?.ciphertext), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', walletOwnerName: user.walletOwnerName || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
 async function getPlatformSettings() {
   if (!databaseReady || !PlatformSetting) return { ...cachedPlatformSettings };
   const saved = await PlatformSetting.findOne({ key: 'global' }).lean();
@@ -112,7 +129,11 @@ async function getPlatformSettings() {
   }
   return { ...cachedPlatformSettings };
 }
-function requireHuman(user, res) { if (user.humanVerified) return true; json(res, 403, { error: 'Complete the face scan before using earning features.' }); return false; }
+function requireHuman(user, res) {
+  if (user.kycStatus !== 'Passed') { json(res, 403, { error: 'KYC is still under review. Earning features unlock after approval.' }); return false; }
+  if (user.humanVerified) return true;
+  json(res, 403, { error: 'Complete the face scan before using earning features.' }); return false;
+}
 const money = n => `$${Number(n).toFixed(2)}`;
 const normalizeName = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 function award(user, amount, points, icon, title) { user.balance = Number((user.balance + amount).toFixed(2)); user.earned = Number((user.earned + amount).toFixed(2)); user.points += points; user.activity.push({ icon, title, meta: 'Just now', amount: `+ ${amount ? money(amount) : `${points} points`}` }); user.activity = user.activity.slice(-30); }
@@ -220,26 +241,32 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/profile/kyc') {
       if (!requireModels(res, User)) return;
+      if (!process.env.SESSION_SECRET) return json(res, 503, { error: 'KYC uploads need a persistent SESSION_SECRET configured in the deployment environment.' });
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to submit KYC.' });
-      if (!user.humanVerified) return json(res, 403, { error: 'Complete the face movement check before submitting KYC.' });
-      if (user.kycStatus === 'Pending' || user.kycStatus === 'Passed') return json(res, 409, { error: 'Your KYC name is locked while the review is pending or passed.' });
-      const input = JSON.parse((await body(req)).toString('utf8')), kycName = String(input.kycName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      if (user.kycStatus === 'Passed' || (user.kycStatus === 'Pending' && user.kycFront?.ciphertext && user.kycBack?.ciphertext)) return json(res, 409, { error: 'Your KYC name is locked while complete documents are pending review or have passed.' });
+      const input = JSON.parse((await body(req, 3 * 1024 * 1024)).toString('utf8')), kycName = String(input.kycName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
       if (kycName.length < 2) return json(res, 400, { error: 'Enter your full legal name for KYC review.' });
-      user.kycName = kycName; user.kycStatus = 'Pending'; user.kycSubmittedAt = new Date(); await user.save();
+      user.kycName = kycName; user.kycFront = encryptKycImage(input.kycFront); user.kycBack = encryptKycImage(input.kycBack); user.kycFrontUploaded = true; user.kycBackUploaded = true; user.kycStatus = 'Pending'; user.kycSubmittedAt = new Date(); await user.save();
       return json(res, 200, { user: publicMember(user) });
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/signup') {
       if (!requireModels(res, User)) return;
-      const input = JSON.parse((await body(req)).toString('utf8'));
+      if (!process.env.SESSION_SECRET) return json(res, 503, { error: 'Account creation with encrypted ID uploads needs a persistent SESSION_SECRET configured in the deployment environment.' });
+      const input = JSON.parse((await body(req, 3 * 1024 * 1024)).toString('utf8'));
       const name = String(input.name || '').trim().slice(0, 80), email = String(input.email || '').trim().toLowerCase(), password = String(input.password || '');
+      const kycName = String(input.kycName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
       if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8) return json(res, 400, { error: 'Enter your name, a valid email, and a password of at least 8 characters.' });
+      if (kycName.length < 2) return json(res, 400, { error: 'Enter your full legal name as shown on your ID.' });
+      let kycFront, kycBack;
+      try { kycFront = encryptKycImage(input.kycFront); kycBack = encryptKycImage(input.kycBack); }
+      catch (error) { return json(res, 400, { error: error.message }); }
       if (await User.findOne({ email })) return json(res, 409, { error: 'An account with that email already exists. Sign in instead.' });
       const salt = randomBytes(16).toString('hex'), passwordHash = scryptSync(password, salt, 64).toString('hex');
       let referralCode = randomBytes(4).toString('hex').toUpperCase();
       while (await User.exists({ referralCode })) referralCode = randomBytes(4).toString('hex').toUpperCase();
       const refCode = String(input.referralCode || '').trim().toUpperCase();
-      const user = await User.create({ name, email, passwordSalt: salt, passwordHash, referralCode, balance: 0, earned: 0, points: 0, streak: 0, referrals: 0, activity: [] });
+      const user = await User.create({ name, email, passwordSalt: salt, passwordHash, referralCode, kycName, kycFront, kycBack, kycFrontUploaded: true, kycBackUploaded: true, kycStatus: 'Pending', kycSubmittedAt: new Date(), balance: 0, earned: 0, points: 0, streak: 0, referrals: 0, activity: [] });
       const inviter = refCode ? await User.findOne({ referralCode: refCode, status: 'Active' }) : null;
       if (inviter && String(inviter._id) !== String(user._id)) {
         inviter.referrals++; award(inviter, 0.78, 78, '🤝', `Referral joined: ${name}`); await inviter.save();
@@ -406,6 +433,15 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/logout') { clearSession(res, req, 'tv_admin'); return json(res, 200, { ok: true }); }
     if (url.pathname.startsWith('/api/admin/') && !readToken(req, 'tv_admin')) return json(res, 401, { error: 'Admin sign-in required.' });
+    const kycImageRoute = url.pathname.match(/^\/api\/admin\/users\/([\w-]+)\/kyc\/(front|back)$/);
+    if (req.method === 'GET' && kycImageRoute) {
+      if (!requireModels(res, User)) return;
+      if (!process.env.SESSION_SECRET) return json(res, 503, { error: 'Set the persistent SESSION_SECRET used to encrypt KYC uploads.' });
+      const user = await User.findById(kycImageRoute[1]).select(kycImageRoute[2] === 'front' ? '+kycFront' : '+kycBack');
+      if (!user) return json(res, 404, { error: 'Member not found.' });
+      try { const bytes = decryptKycImage(user[kycImageRoute[2] === 'front' ? 'kycFront' : 'kycBack']); res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff', 'Content-Length': bytes.length }); return res.end(bytes); }
+      catch { return json(res, 404, { error: 'ID image is missing or could not be decrypted. Check that SESSION_SECRET has not changed.' }); }
+    }
     if (req.method === 'GET' && url.pathname === '/api/admin/notifications') {
       if (!requireModels(res, Notification)) return;
       const items = await Notification.find({}).sort({ createdAt: -1 }).select('-readBy').lean();
@@ -480,7 +516,7 @@ const server = createServer(async (req, res) => {
       if (!requireModels(res, Video)) return; await Video.deleteOne({ _id: videoAdminRoute[1] }); return json(res, 200, { ok: true });
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/users') {
-      if (!requireModels(res, User)) return; const users = await User.find().sort({ createdAt: -1 }).select('-passwordHash -passwordSalt').lean(); return json(res, 200, users);
+      if (!requireModels(res, User)) return; const users = await User.find().sort({ createdAt: -1 }).select('-passwordHash -passwordSalt -kycFront -kycBack').lean(); return json(res, 200, users.map(user => ({ ...user, hasKycFront: Boolean(user.kycFrontUploaded), hasKycBack: Boolean(user.kycBackUploaded) })));
     }
     const userAdminRoute = url.pathname.match(/^\/api\/admin\/users\/([\w-]+)$/);
     if (req.method === 'PATCH' && userAdminRoute) {
@@ -488,7 +524,7 @@ const server = createServer(async (req, res) => {
       const input = JSON.parse((await body(req)).toString('utf8')), user = await User.findById(userAdminRoute[1]); if (!user) return json(res, 404, { error: 'Member not found.' });
       if (input.kycStatus !== undefined) {
         if (!['Passed', 'Rejected'].includes(input.kycStatus) || user.kycStatus !== 'Pending') return json(res, 409, { error: 'Only pending KYC submissions can be reviewed.' });
-        if (input.kycStatus === 'Passed' && !user.kycName) return json(res, 400, { error: 'A legal KYC name is required before approval.' });
+        if (input.kycStatus === 'Passed' && (!user.kycName || !user.kycFront?.ciphertext || !user.kycBack?.ciphertext)) return json(res, 400, { error: 'Both ID sides and the legal name must be present before KYC can pass.' });
         const now = new Date(), update = { $set: { kycStatus: input.kycStatus } };
         if (input.kycStatus === 'Passed') {
           update.$set.kycPassedAt = now;
