@@ -19,7 +19,7 @@ try {
   const userSchema = new mongoose.Schema({
     name: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     passwordSalt: { type: String, required: true }, passwordHash: { type: String, required: true }, referralCode: { type: String, required: true, unique: true },
-    referredBy: String, status: { type: String, default: 'Active' }, humanVerified: { type: Boolean, default: false }, humanVerifiedAt: Date, balance: { type: Number, default: 0 }, earned: { type: Number, default: 0 }, walletMethod: String, walletAddress: String,
+    referredBy: String, status: { type: String, default: 'Active' }, humanVerified: { type: Boolean, default: false }, humanVerifiedAt: Date, kycName: String, kycStatus: { type: String, default: 'Not submitted' }, kycSubmittedAt: Date, kycPassedAt: Date, kycRewardedAt: Date, balance: { type: Number, default: 0 }, earned: { type: Number, default: 0 }, walletMethod: String, walletAddress: String, walletOwnerName: String,
     points: { type: Number, default: 100 }, streak: { type: Number, default: 0 }, checkinDate: String, referrals: { type: Number, default: 0 },
     completedTasks: { type: [String], default: [] }, taskAttempts: { type: [{ taskId: String, attemptId: String, startedAt: Date, expiresAt: Date, expected: String }], default: [] }, completedVideos: { type: [String], default: [] }, completedQuizzes: { type: [String], default: [] }, shareDate: String,
     activity: { type: [mongoose.Schema.Types.Mixed], default: [{ icon: '🎉', title: 'Welcome to Task Vault', meta: 'Just now', amount: '+ 100 points' }] },
@@ -33,7 +33,7 @@ try {
   }, { collection: 'videos', versionKey: false });
   Video = mongoose.model('TaskVaultVideo', videoSchema);
   const withdrawalSchema = new mongoose.Schema({
-    userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true }, memberName: String, method: String, destination: String,
+    userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true }, memberName: String, kycName: String, walletOwnerName: String, method: String, destination: String,
     amount: Number, grossAmount: Number, feeAmount: Number, status: { type: String, default: 'Pending', index: true }, createdAt: { type: Date, default: Date.now }, processedAt: Date
   }, { collection: 'withdrawals', versionKey: false });
   Withdrawal = mongoose.model('TaskVaultWithdrawal', withdrawalSchema);
@@ -101,7 +101,7 @@ const taskTitles = [
 ];
 const TASKS = []; // Only admin-published videos are available as earnable tasks.
 const nairobiDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
-function publicMember(user) { return { id: user._id, name: user.name, email: user.email, status: user.status, humanVerified: Boolean(user.humanVerified), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
+function publicMember(user) { return { id: user._id, name: user.name, email: user.email, status: user.status, humanVerified: Boolean(user.humanVerified), kycName: user.kycName || '', kycStatus: user.kycStatus || 'Not submitted', kycSubmittedAt: user.kycSubmittedAt || null, kycPassedAt: user.kycPassedAt || null, kycRewarded: Boolean(user.kycRewardedAt), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', walletOwnerName: user.walletOwnerName || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
 async function getPlatformSettings() {
   if (!databaseReady || !PlatformSetting) return { ...cachedPlatformSettings };
   const saved = await PlatformSetting.findOne({ key: 'global' }).lean();
@@ -114,6 +114,7 @@ async function getPlatformSettings() {
 }
 function requireHuman(user, res) { if (user.humanVerified) return true; json(res, 403, { error: 'Complete the face scan before using earning features.' }); return false; }
 const money = n => `$${Number(n).toFixed(2)}`;
+const normalizeName = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 function award(user, amount, points, icon, title) { user.balance = Number((user.balance + amount).toFixed(2)); user.earned = Number((user.earned + amount).toFixed(2)); user.points += points; user.activity.push({ icon, title, meta: 'Just now', amount: `+ ${amount ? money(amount) : `${points} points`}` }); user.activity = user.activity.slice(-30); }
 async function body(req, max = 10000) {
   const chunks = []; let size = 0;
@@ -217,6 +218,17 @@ const server = createServer(async (req, res) => {
       user.humanVerified = true; user.humanVerifiedAt = new Date(); await user.save();
       return json(res, 200, { user: publicMember(user) });
     }
+    if (req.method === 'POST' && url.pathname === '/api/profile/kyc') {
+      if (!requireModels(res, User)) return;
+      const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to submit KYC.' });
+      if (!user.humanVerified) return json(res, 403, { error: 'Complete the face movement check before submitting KYC.' });
+      if (user.kycStatus === 'Pending' || user.kycStatus === 'Passed') return json(res, 409, { error: 'Your KYC name is locked while the review is pending or passed.' });
+      const input = JSON.parse((await body(req)).toString('utf8')), kycName = String(input.kycName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      if (kycName.length < 2) return json(res, 400, { error: 'Enter your full legal name for KYC review.' });
+      user.kycName = kycName; user.kycStatus = 'Pending'; user.kycSubmittedAt = new Date(); await user.save();
+      return json(res, 200, { user: publicMember(user) });
+    }
     if (req.method === 'POST' && url.pathname === '/api/auth/signup') {
       if (!requireModels(res, User)) return;
       const input = JSON.parse((await body(req)).toString('utf8'));
@@ -253,6 +265,7 @@ const server = createServer(async (req, res) => {
       if (input.name !== undefined) {
         const name = String(input.name || '').trim().slice(0, 80);
         if (name.length < 2) return json(res, 400, { error: 'Your name must contain at least 2 characters.' });
+        if (['Pending', 'Passed'].includes(user.kycStatus) && name !== user.name) return json(res, 403, { error: 'Your account name is locked while KYC is pending or passed.' });
         user.name = name;
       }
       if (input.newPassword) {
@@ -267,14 +280,16 @@ const server = createServer(async (req, res) => {
       if (!requireModels(res, User)) return;
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to update your wallet.' });
-      const input = JSON.parse((await body(req)).toString('utf8')), method = String(input.method || '').trim(), rawAddress = String(input.address || '').trim();
-      if (!method && !rawAddress) { user.walletMethod = ''; user.walletAddress = ''; await user.save(); return json(res, 200, { user: publicMember(user) }); }
+      const input = JSON.parse((await body(req)).toString('utf8')), method = String(input.method || '').trim(), rawAddress = String(input.address || '').trim(), ownerName = String(input.ownerName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      if (!method && !rawAddress) { user.walletMethod = ''; user.walletAddress = ''; user.walletOwnerName = ''; await user.save(); return json(res, 200, { user: publicMember(user) }); }
+      if (ownerName.length < 2) return json(res, 400, { error: 'Enter the payment method owner’s full name.' });
+      if (user.kycStatus === 'Passed' && normalizeName(ownerName) !== normalizeName(user.kycName)) return json(res, 403, { error: 'The payment method owner name must match your KYC-verified legal name.' });
       if (method === 'M-Pesa') {
         const phone = normalizePhone(rawAddress); if (!phone) return json(res, 400, { error: 'Enter a valid Kenyan M-Pesa number.' });
-        user.walletMethod = method; user.walletAddress = phone;
+        user.walletMethod = method; user.walletAddress = phone; user.walletOwnerName = ownerName;
       } else if (method === 'TRC20') {
         if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(rawAddress)) return json(res, 400, { error: 'Enter a valid TRC20 address beginning with T.' });
-        user.walletMethod = method; user.walletAddress = rawAddress;
+        user.walletMethod = method; user.walletAddress = rawAddress; user.walletOwnerName = ownerName;
       } else return json(res, 400, { error: 'Choose M-Pesa or TRC20.' });
       await user.save(); return json(res, 200, { user: publicMember(user) });
     }
@@ -369,15 +384,17 @@ const server = createServer(async (req, res) => {
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to request a withdrawal.' });
       if (!requireHuman(user, res)) return;
+      if (user.kycStatus !== 'Passed' || !user.kycName) return json(res, 403, { error: 'KYC must be reviewed and passed before a payment can be made.' });
       const settings = await getPlatformSettings();
       if (Date.now() < Date.parse(`${settings.launchDate}T00:00:00+03:00`)) return json(res, 403, { error: `Withdrawal requests open on ${settings.launchDate}.` });
       if (!user.walletMethod || !user.walletAddress) return json(res, 400, { error: 'Link a payout method in Wallets before requesting a withdrawal.' });
+      if (!user.walletOwnerName || normalizeName(user.walletOwnerName) !== normalizeName(user.kycName)) return json(res, 403, { error: 'Payments are only sent to a payout method registered under the KYC-verified person’s name.' });
       const input = JSON.parse((await body(req)).toString('utf8')), grossAmount = Number(input.amount);
       if (!Number.isFinite(grossAmount) || grossAmount < 1 || grossAmount > user.balance) return json(res, 400, { error: 'Enter an amount between $1.00 and your available rewards.' });
       const feeAmount = Number((grossAmount * 0.30).toFixed(2)), amount = Number((grossAmount - feeAmount).toFixed(2));
       if (amount <= 0) return json(res, 400, { error: 'The payout after the disclosed fee must be greater than zero.' });
       user.balance = Number((user.balance - grossAmount).toFixed(2)); await user.save();
-      const request = await Withdrawal.create({ userId: user._id, memberName: user.name, method: user.walletMethod, destination: user.walletAddress, grossAmount, feeAmount, amount, status: 'Pending' });
+      const request = await Withdrawal.create({ userId: user._id, memberName: user.name, kycName: user.kycName, walletOwnerName: user.walletOwnerName, method: user.walletMethod, destination: user.walletAddress, grossAmount, feeAmount, amount, status: 'Pending' });
       return json(res, 201, { request, user: publicMember(user) });
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/session') return json(res, 200, { authenticated: Boolean(readToken(req, 'tv_admin')) });
@@ -469,6 +486,18 @@ const server = createServer(async (req, res) => {
     if (req.method === 'PATCH' && userAdminRoute) {
       if (!requireModels(res, User)) return;
       const input = JSON.parse((await body(req)).toString('utf8')), user = await User.findById(userAdminRoute[1]); if (!user) return json(res, 404, { error: 'Member not found.' });
+      if (input.kycStatus !== undefined) {
+        if (!['Passed', 'Rejected'].includes(input.kycStatus) || user.kycStatus !== 'Pending') return json(res, 409, { error: 'Only pending KYC submissions can be reviewed.' });
+        if (input.kycStatus === 'Passed' && !user.kycName) return json(res, 400, { error: 'A legal KYC name is required before approval.' });
+        const now = new Date(), update = { $set: { kycStatus: input.kycStatus } };
+        if (input.kycStatus === 'Passed') {
+          update.$set.kycPassedAt = now;
+          if (!user.kycRewardedAt) { update.$set.kycRewardedAt = now; update.$inc = { balance: 1, earned: 1 }; update.$push = { activity: { $each: [{ icon: '✨', title: 'KYC verification reward', meta: 'Just now', amount: '+ $1.00' }], $slice: -30 } }; }
+        }
+        const changed = await User.updateOne({ _id: user._id, kycStatus: 'Pending' }, update);
+        if (changed.modifiedCount !== 1) return json(res, 409, { error: 'This KYC request was already reviewed.' });
+        return json(res, 200, { id: String(user._id), kycStatus: input.kycStatus, kycName: user.kycName, kycRewarded: input.kycStatus === 'Passed' || Boolean(user.kycRewardedAt) });
+      }
       if (['Active', 'Suspended'].includes(input.status)) user.status = input.status;
       if (input.balance !== undefined && Number.isFinite(Number(input.balance)) && Number(input.balance) >= 0) user.balance = Number(Number(input.balance).toFixed(2));
       await user.save(); return json(res, 200, { id: user._id, status: user.status, balance: user.balance });
