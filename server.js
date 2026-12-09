@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png' };
-let mongoose = null, Payment = null, User = null, Video = null, Withdrawal = null, PlatformSetting = null, databaseReady = false, databaseError = 'MongoDB is not configured.';
+let mongoose = null, Payment = null, User = null, Video = null, Withdrawal = null, PlatformSetting = null, Notification = null, SupportMessage = null, databaseReady = false, databaseError = 'MongoDB is not configured.';
 let cachedPlatformSettings = { launchDate: '2027-03-27', depositsOpen: true };
 try {
   ({ default: mongoose } = await import('mongoose'));
@@ -39,6 +39,11 @@ try {
   Withdrawal = mongoose.model('TaskVaultWithdrawal', withdrawalSchema);
   const platformSettingSchema = new mongoose.Schema({ key: { type: String, required: true, unique: true }, launchDate: { type: String, required: true }, depositsOpen: { type: Boolean, default: true } }, { collection: 'platform_settings', versionKey: false });
   PlatformSetting = mongoose.model('TaskVaultPlatformSetting', platformSettingSchema);
+  const notificationSchema = new mongoose.Schema({ title: { type: String, required: true }, message: { type: String, required: true }, source: { type: String, default: 'Task Vault' }, readBy: { type: [mongoose.Schema.Types.ObjectId], default: [] }, createdAt: { type: Date, default: Date.now, index: true } }, { collection: 'taskvault_notifications', versionKey: false });
+  Notification = mongoose.model('TaskVaultNotification', notificationSchema);
+  const supportAttachmentSchema = new mongoose.Schema({ name: String, type: String, size: Number, data: String }, { _id: false });
+  const supportMessageSchema = new mongoose.Schema({ memberId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true }, memberName: String, sender: { type: String, enum: ['member', 'support'], required: true }, message: { type: String, default: '' }, attachments: { type: [supportAttachmentSchema], default: [] }, createdAt: { type: Date, default: Date.now, index: true } }, { collection: 'taskvault_support_messages', versionKey: false });
+  SupportMessage = mongoose.model('TaskVaultSupportMessage', supportMessageSchema);
   mongoose.connection.on('connected', () => { databaseReady = true; databaseError = null; console.log(`MongoDB connected (${process.env.MONGO_DB_NAME || 'task_vault'})`); });
   mongoose.connection.on('disconnected', () => { databaseReady = false; databaseError = 'MongoDB disconnected.'; console.warn(databaseError); });
   mongoose.connection.on('error', error => { databaseReady = false; databaseError = error.message; console.error('MongoDB connection error:', error.message); });
@@ -101,7 +106,7 @@ async function getPlatformSettings() {
   if (!databaseReady || !PlatformSetting) return { ...cachedPlatformSettings };
   const saved = await PlatformSetting.findOne({ key: 'global' }).lean();
   if (saved) {
-    const launchDate = saved.launchDate === '2027-02-26' ? '2027-03-27' : saved.launchDate;
+    const today = nairobiDate(), launchDate = saved.launchDate === '2027-02-26' || saved.launchDate < today ? '2027-03-27' : saved.launchDate;
     if (launchDate !== saved.launchDate) await PlatformSetting.updateOne({ _id: saved._id }, { $set: { launchDate } });
     cachedPlatformSettings = { launchDate, depositsOpen: saved.depositsOpen !== false };
   }
@@ -114,6 +119,19 @@ async function body(req, max = 10000) {
   const chunks = []; let size = 0;
   for await (const chunk of req) { size += chunk.length; if (size > max) throw new Error('Request too large'); chunks.push(chunk); }
   return Buffer.concat(chunks);
+}
+function supportPayload(input) {
+  const message = String(input.message || '').trim().slice(0, 3000), source = Array.isArray(input.attachments) ? input.attachments.slice(0, 4) : [];
+  if (!message && !source.length) throw new Error('Write a message or attach a file.');
+  const allowed = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'text/plain']); let total = 0;
+  const attachments = source.map(file => {
+    const name = String(file.name || 'attachment').replace(/[\\/\x00-\x1f]/g, '_').slice(0, 120), type = String(file.type || '').toLowerCase(), match = String(file.data || '').match(/^data:([\w.+-]+\/[\w.+-]+);base64,([a-z\d+/=]+)$/i);
+    if (!allowed.has(type) || !match || match[1].toLowerCase() !== type) throw new Error('Attach a JPG, PNG, WEBP, PDF, or text file.');
+    const bytes = Buffer.from(match[2], 'base64'); if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw new Error('Each attachment must be 2 MB or smaller.');
+    total += bytes.length; if (total > 5 * 1024 * 1024) throw new Error('Attachments must total 5 MB or less.');
+    return { name, type, size: bytes.length, data: match[0] };
+  });
+  return { message, attachments };
 }
 function normalizePhone(input) {
   let p = String(input || '').replace(/[\s()+-]/g, '');
@@ -156,6 +174,36 @@ const server = createServer(async (req, res) => {
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to view member tasks.' });
       if (!requireHuman(user, res)) return;
       return json(res, 200, TASKS);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/notifications') {
+      if (!requireModels(res, Notification) || !User) return;
+      const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to view notifications.' });
+      const items = await Notification.find({}).sort({ createdAt: -1 }).lean();
+      const mapped = items.map(item => ({ id: String(item._id), title: item.title, message: item.message, from: 'Task Vault', createdAt: item.createdAt, read: (item.readBy || []).some(id => String(id) === String(user._id)) }));
+      return json(res, 200, { items: mapped, unreadCount: mapped.filter(item => !item.read).length });
+    }
+    const notificationRead = url.pathname.match(/^\/api\/notifications\/([\w-]+)\/read$/);
+    if (req.method === 'PATCH' && notificationRead) {
+      if (!requireModels(res, Notification) || !User) return;
+      const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to update notifications.' });
+      await Notification.updateOne({ _id: notificationRead[1] }, { $addToSet: { readBy: user._id } });
+      return json(res, 200, { ok: true });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/support/messages') {
+      if (!requireModels(res, SupportMessage) || !User) return;
+      const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to contact Task Vault support.' });
+      return json(res, 200, await SupportMessage.find({ memberId: user._id }).sort({ createdAt: 1 }).limit(100).lean());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/support/messages') {
+      if (!requireModels(res, SupportMessage) || !User) return;
+      const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to contact Task Vault support.' });
+      const input = JSON.parse((await body(req, 8 * 1024 * 1024)).toString('utf8')), content = supportPayload(input);
+      const created = await SupportMessage.create({ memberId: user._id, memberName: user.name, sender: 'member', ...content });
+      return json(res, 201, created);
     }
     if (req.method === 'GET' && url.pathname === '/api/auth/me') {
       if (!requireModels(res, User)) return;
@@ -341,11 +389,38 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/logout') { clearSession(res, req, 'tv_admin'); return json(res, 200, { ok: true }); }
     if (url.pathname.startsWith('/api/admin/') && !readToken(req, 'tv_admin')) return json(res, 401, { error: 'Admin sign-in required.' });
+    if (req.method === 'GET' && url.pathname === '/api/admin/notifications') {
+      if (!requireModels(res, Notification)) return;
+      const items = await Notification.find({}).sort({ createdAt: -1 }).select('-readBy').lean();
+      return json(res, 200, items.map(item => ({ id: String(item._id), title: item.title, message: item.message, source: 'Task Vault', createdAt: item.createdAt })));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/admin/notifications') {
+      if (!requireModels(res, Notification)) return;
+      const input = JSON.parse((await body(req)).toString('utf8')), title = String(input.title || '').trim().slice(0, 100), message = String(input.message || '').trim().slice(0, 2000);
+      if (title.length < 2 || message.length < 2) return json(res, 400, { error: 'Add a notification title and message.' });
+      const created = await Notification.create({ title, message, source: 'Task Vault' });
+      return json(res, 201, { id: String(created._id), title: created.title, message: created.message, source: 'Task Vault', createdAt: created.createdAt });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/admin/support') {
+      if (!requireModels(res, SupportMessage)) return;
+      const items = await SupportMessage.aggregate([{ $sort: { createdAt: -1 } }, { $group: { _id: '$memberId', memberName: { $first: '$memberName' }, message: { $first: '$message' }, sender: { $first: '$sender' }, createdAt: { $first: '$createdAt' }, messageCount: { $sum: 1 } } }, { $sort: { createdAt: -1 } }, { $limit: 100 }]);
+      return json(res, 200, items);
+    }
+    const adminSupportThread = url.pathname.match(/^\/api\/admin\/support\/([\w-]+)$/);
+    if ((req.method === 'GET' || req.method === 'POST') && adminSupportThread) {
+      if (!requireModels(res, SupportMessage) || !User) return;
+      if (!mongoose.isValidObjectId(adminSupportThread[1])) return json(res, 400, { error: 'Invalid member conversation.' });
+      const user = await User.findById(adminSupportThread[1]); if (!user) return json(res, 404, { error: 'Member not found.' });
+      if (req.method === 'GET') return json(res, 200, await SupportMessage.find({ memberId: user._id }).sort({ createdAt: 1 }).limit(100).lean());
+      const input = JSON.parse((await body(req, 8 * 1024 * 1024)).toString('utf8')), content = supportPayload(input);
+      const created = await SupportMessage.create({ memberId: user._id, memberName: user.name, sender: 'support', ...content });
+      return json(res, 201, created);
+    }
     if (req.method === 'GET' && url.pathname === '/api/admin/settings') return json(res, 200, await getPlatformSettings());
     if (req.method === 'PATCH' && url.pathname === '/api/admin/settings') {
       if (!requireModels(res, PlatformSetting)) return;
       const input = JSON.parse((await body(req)).toString('utf8')), launchDate = String(input.launchDate || '');
-      const validDate = /^\d{4}-\d{2}-\d{2}$/.test(launchDate) && !Number.isNaN(Date.parse(`${launchDate}T12:00:00Z`)) && new Date(`${launchDate}T12:00:00Z`).toISOString().slice(0, 10) === launchDate;
+      const validDate = /^\d{4}-\d{2}-\d{2}$/.test(launchDate) && launchDate >= nairobiDate() && !Number.isNaN(Date.parse(`${launchDate}T12:00:00Z`)) && new Date(`${launchDate}T12:00:00Z`).toISOString().slice(0, 10) === launchDate;
       if (!validDate || typeof input.depositsOpen !== 'boolean') return json(res, 400, { error: 'Choose a valid launch date and deposit button state.' });
       const settings = { launchDate, depositsOpen: input.depositsOpen };
       await PlatformSetting.findOneAndUpdate({ key: 'global' }, { $set: { key: 'global', ...settings } }, { upsert: true, new: true, setDefaultsOnInsert: true });
