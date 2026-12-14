@@ -1,6 +1,6 @@
-# Task Vault
+# PayQuarry
 
-Task Vault member platform with MongoDB-backed accounts, sponsored tasks and videos, referral rewards, daily check-ins, withdrawal scheduling, and HashPay M-Pesa STK prompts.
+PayQuarry member platform with MongoDB-backed accounts, sponsored tasks and videos, referral rewards, daily check-ins, withdrawal scheduling, and HashPay M-Pesa STK prompts.
 
 ## Run locally
 
@@ -13,30 +13,30 @@ Open `http://localhost:4173` for the sign-up and member experience or `http://lo
 
 ## Deploy on Coolify
 
-Create an application from this folder/repository with Base Directory set to `task-vault`. Select the included `Dockerfile` build pack (or Nixpacks, which is configured by `nixpacks.toml`). Both install the production dependencies, including Mongoose. Expose container port `4173` and attach your HTTPS domain. The server binds to `0.0.0.0` and reads Coolify's `PORT` variable.
+Create an application from this folder/repository with Base Directory set to the directory containing this `README.md` and `package.json`. Select the included `Dockerfile` build pack (or Nixpacks, which is configured by `nixpacks.toml`). Both install the production dependencies, including Mongoose. Expose container port `4173` and attach your HTTPS domain. The server binds to `0.0.0.0` and reads Coolify's `PORT` variable.
 
 Set these values in the Coolify application's Environment Variables, then redeploy:
 
 - `HASHPAY_API_KEY` — private HashPay API key
 - `HASHPAY_ACCOUNT_ID` — your HashPay payment channel ID
 - `HASHPAY_WEBHOOK_SECRET` — signing secret from HashPay
-- `PUBLIC_BASE_URL` — public HTTPS origin, such as `https://taskvault.example.com`
+- `PUBLIC_BASE_URL` — public HTTPS origin, such as `https://payquarry.example.com`
 - `MONGO_URI` — your shared MongoDB connection string
-- `MONGO_DB_NAME=task_vault` — Task Vault's dedicated database name on that cluster
+- `MONGO_DB_NAME=task_vault` — PayQuarry's dedicated database name on that cluster
 - `SESSION_SECRET` — long random secret used to sign member/admin session cookies
 - `ADMIN_PASSWORD` — strong password for the private `/admin` panel
 
-Set a long random value for `SESSION_SECRET` and your chosen private password for `ADMIN_PASSWORD`. Keep both locked as secrets in Coolify. Keep `SESSION_SECRET` unchanged when redeploying: Task Vault derives its AES-256-GCM ID-image encryption key from this secret, so rotating it would make existing KYC photos unreadable.
+Set a long random value for `SESSION_SECRET` and your chosen private password for `ADMIN_PASSWORD`. Keep both locked as secrets in Coolify. Keep `SESSION_SECRET` unchanged when redeploying: PayQuarry derives its AES-256-GCM ID-image encryption key from this secret, so rotating it would make existing KYC photos unreadable.
 
 Configure the HashPay webhook at `https://your-domain/webhooks/hashpay`. The app can also send that URL on each STK request. The `/health` endpoint reports MongoDB and payment configuration status. Never put HashPay secrets in browser code or commit them to Git.
 
-The Mongo connection explicitly selects the `task_vault` database (or the value of `MONGO_DB_NAME`) even if the shared connection URL names another default database. Task Vault's payment records use the `payments` collection inside that dedicated database; other apps using the same Mongo cluster and their own database names remain separate. If MongoDB or the Mongoose driver is unavailable, the web server still launches in degraded mode; payment requests return a clear unavailable response until MongoDB reconnects. `DATA_DIR` is not used because payment records are stored in MongoDB.
+The Mongo connection explicitly selects the `task_vault` database (or the value of `MONGO_DB_NAME`) even if the shared connection URL names another default database. PayQuarry's payment records use the `payments` collection inside that dedicated database; other apps using the same Mongo cluster and their own database names remain separate. If MongoDB or the Mongoose driver is unavailable, the web server still launches in degraded mode; payment requests return a clear unavailable response until MongoDB reconnects. `DATA_DIR` is not used because payment records are stored in MongoDB.
 
-HashPay payment prompts use the HashBack STK endpoint; the API key and account ID stay on the server. The browser's response only says that HashPay accepted the prompt. Task Vault marks a payment paid only after the signed webhook matches its reference, amount, and account ID. See the [HashPay STK and webhook documentation](https://www.hashback.co.ke/documentation).
+HashPay payment prompts use the HashBack STK endpoint; the API key and account ID stay on the server. The browser's response only says that HashPay accepted the prompt. PayQuarry marks a payment paid only after the signed webhook matches its reference, amount, and account ID. See the [HashPay STK and webhook documentation](https://www.hashback.co.ke/documentation).
 
 ## App installation
 
-Task Vault is a Progressive Web App. The **Download app** button opens the browser's native install prompt when the browser supports it. On iPhone, Safari requires the user to choose **Share → Add to Home Screen**. Browsers do not allow a website to silently install an app or download and run an APK. The service worker caches the app shell for offline dashboard loading; payment APIs still require a connection.
+PayQuarry is a Progressive Web App. The **Download app** button opens the browser's native install prompt when the browser supports it. On iPhone, Safari requires the user to choose **Share → Add to Home Screen**. Browsers do not allow a website to silently install an app or download and run an APK. The service worker caches the app shell for offline dashboard loading; payment APIs still require a connection.
 
 ## Prototype limits
 

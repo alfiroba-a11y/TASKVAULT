@@ -1,5 +1,5 @@
-const CACHE = 'task-vault-shell-v29';
-const SHELL = ['/', '/app.js?v=20261214-14', '/manifest.webmanifest', '/task-vault-icon.svg', '/task-vault-icon-192.png', '/task-vault-icon-512.png', '/task-vault-mark.png', '/task-vault-logo.png'];
+const CACHE = 'payquarry-shell-v31';
+const SHELL = ['/', '/app.js?v=20261214-16', '/manifest.webmanifest', '/payquarry-icon-192.png', '/payquarry-icon-512.png', '/payquarry-mark.png', '/payquarry-logo.png'];
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(Promise.all([caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))), self.clients.claim()])));
 self.addEventListener('fetch', event => {

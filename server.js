@@ -15,35 +15,35 @@ try {
     phoneLast4: String, status: { type: String, required: true, index: true }, createdAt: { type: Date, default: Date.now },
     checkoutId: String, merchantRequestId: String, customerMessage: String, failure: String, receipt: String, paidAt: Date
   }, { collection: 'payments', versionKey: false });
-  Payment = mongoose.model('TaskVaultPayment', paymentSchema);
+  Payment = mongoose.model('PayQuarryPayment', paymentSchema);
   const userSchema = new mongoose.Schema({
     name: { type: String, required: true, trim: true }, username: { type: String, lowercase: true, trim: true, index: { unique: true, sparse: true } }, email: { type: String, required: true, unique: true, lowercase: true, trim: true }, profilePhoto: String, profilePhotoUpdatedAt: Date,
     passwordSalt: { type: String, required: true }, passwordHash: { type: String, required: true }, referralCode: { type: String, required: true, unique: true },
     referredBy: String, status: { type: String, default: 'Active' }, humanVerified: { type: Boolean, default: false }, humanVerifiedAt: Date, kycName: String, kycStatus: { type: String, default: 'Not submitted' }, kycSubmittedAt: Date, kycPassedAt: Date, kycRewardedAt: Date, kycFront: mongoose.Schema.Types.Mixed, kycBack: mongoose.Schema.Types.Mixed, kycFace: mongoose.Schema.Types.Mixed, kycFrontUploaded: { type: Boolean, default: false }, kycBackUploaded: { type: Boolean, default: false }, kycFaceUploaded: { type: Boolean, default: false }, balance: { type: Number, default: 0 }, earned: { type: Number, default: 0 }, walletMethod: String, walletAddress: String, walletOwnerName: String,
     points: { type: Number, default: 100 }, streak: { type: Number, default: 0 }, checkinDate: String, referrals: { type: Number, default: 0 },
     completedTasks: { type: [String], default: [] }, taskAttempts: { type: [{ taskId: String, attemptId: String, startedAt: Date, expiresAt: Date, expected: String }], default: [] }, completedVideos: { type: [String], default: [] }, completedQuizzes: { type: [String], default: [] }, shareDate: String,
-    activity: { type: [mongoose.Schema.Types.Mixed], default: [{ icon: '🎉', title: 'Welcome to Task Vault', meta: 'Just now', amount: '+ 100 points' }] },
+    activity: { type: [mongoose.Schema.Types.Mixed], default: [{ icon: '🎉', title: 'Welcome to PayQuarry', meta: 'Just now', amount: '+ 100 points' }] },
     createdAt: { type: Date, default: Date.now }
   }, { collection: 'members', versionKey: false });
-  User = mongoose.model('TaskVaultMember', userSchema);
+  User = mongoose.model('PayQuarryMember', userSchema);
   const videoSchema = new mongoose.Schema({
     title: { type: String, required: true, trim: true }, description: { type: String, default: '' }, videoUrl: { type: String, required: true }, category: { type: String, default: 'Entertainment' }, provider: { type: String, default: 'file' },
     watchReward: { type: Number, required: true, min: 0 }, quizReward: { type: Number, default: 0, min: 0 },
     questions: { type: [{ prompt: String, answer: String }], default: [] }, status: { type: String, default: 'Draft' }, createdAt: { type: Date, default: Date.now }
   }, { collection: 'videos', versionKey: false });
-  Video = mongoose.model('TaskVaultVideo', videoSchema);
+  Video = mongoose.model('PayQuarryVideo', videoSchema);
   const withdrawalSchema = new mongoose.Schema({
     userId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true }, memberName: String, kycName: String, walletOwnerName: String, method: String, destination: String,
     amount: Number, grossAmount: Number, feeAmount: Number, status: { type: String, default: 'Pending', index: true }, createdAt: { type: Date, default: Date.now }, processedAt: Date
   }, { collection: 'withdrawals', versionKey: false });
-  Withdrawal = mongoose.model('TaskVaultWithdrawal', withdrawalSchema);
+  Withdrawal = mongoose.model('PayQuarryWithdrawal', withdrawalSchema);
   const platformSettingSchema = new mongoose.Schema({ key: { type: String, required: true, unique: true }, launchDate: { type: String, required: true }, depositsOpen: { type: Boolean, default: true } }, { collection: 'platform_settings', versionKey: false });
-  PlatformSetting = mongoose.model('TaskVaultPlatformSetting', platformSettingSchema);
-  const notificationSchema = new mongoose.Schema({ title: { type: String, required: true }, message: { type: String, required: true }, source: { type: String, default: 'Task Vault' }, readBy: { type: [mongoose.Schema.Types.ObjectId], default: [] }, createdAt: { type: Date, default: Date.now, index: true } }, { collection: 'taskvault_notifications', versionKey: false });
-  Notification = mongoose.model('TaskVaultNotification', notificationSchema);
+  PlatformSetting = mongoose.model('PayQuarryPlatformSetting', platformSettingSchema);
+  const notificationSchema = new mongoose.Schema({ title: { type: String, required: true }, message: { type: String, required: true }, source: { type: String, default: 'PayQuarry' }, readBy: { type: [mongoose.Schema.Types.ObjectId], default: [] }, createdAt: { type: Date, default: Date.now, index: true } }, { collection: 'taskvault_notifications', versionKey: false });
+  Notification = mongoose.model('PayQuarryNotification', notificationSchema);
   const supportAttachmentSchema = new mongoose.Schema({ name: String, type: String, size: Number, data: String }, { _id: false });
   const supportMessageSchema = new mongoose.Schema({ memberId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true }, memberName: String, sender: { type: String, enum: ['member', 'support'], required: true }, message: { type: String, default: '' }, attachments: { type: [supportAttachmentSchema], default: [] }, createdAt: { type: Date, default: Date.now, index: true } }, { collection: 'taskvault_support_messages', versionKey: false });
-  SupportMessage = mongoose.model('TaskVaultSupportMessage', supportMessageSchema);
+  SupportMessage = mongoose.model('PayQuarrySupportMessage', supportMessageSchema);
   mongoose.connection.on('connected', () => { databaseReady = true; databaseError = null; console.log(`MongoDB connected (${process.env.MONGO_DB_NAME || 'task_vault'})`); });
   mongoose.connection.on('disconnected', () => { databaseReady = false; databaseError = 'MongoDB disconnected.'; console.warn(databaseError); });
   mongoose.connection.on('error', error => { databaseReady = false; databaseError = error.message; console.error('MongoDB connection error:', error.message); });
@@ -175,7 +175,7 @@ async function initiatePrompt({ amount, phone, reference }) {
   });
   const result = await response.json().catch(() => ({}));
   const accepted = result.success === true || result.success === 'true' || String(result.ResponseCode) === '0';
-  if (!response.ok || !accepted) throw new Error(String(result.message || result.ResponseDescription || 'The payment request was not accepted.').replace(/hashpay/ig, 'Task Vault'));
+  if (!response.ok || !accepted) throw new Error(String(result.message || result.ResponseDescription || 'The payment request was not accepted.').replace(/hashpay/ig, 'PayQuarry'));
   return result;
 }
 const server = createServer(async (req, res) => {
@@ -201,7 +201,7 @@ const server = createServer(async (req, res) => {
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to view notifications.' });
       const items = await Notification.find({}).sort({ createdAt: -1 }).lean();
-      const mapped = items.map(item => ({ id: String(item._id), title: item.title, message: item.message, from: 'Task Vault', createdAt: item.createdAt, read: (item.readBy || []).some(id => String(id) === String(user._id)) }));
+      const mapped = items.map(item => ({ id: String(item._id), title: item.title, message: item.message, from: 'PayQuarry', createdAt: item.createdAt, read: (item.readBy || []).some(id => String(id) === String(user._id)) }));
       return json(res, 200, { items: mapped, unreadCount: mapped.filter(item => !item.read).length });
     }
     const notificationRead = url.pathname.match(/^\/api\/notifications\/([\w-]+)\/read$/);
@@ -215,13 +215,13 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/support/messages') {
       if (!requireModels(res, SupportMessage) || !User) return;
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
-      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to contact Task Vault support.' });
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to contact PayQuarry support.' });
       return json(res, 200, await SupportMessage.find({ memberId: user._id }).sort({ createdAt: 1 }).limit(100).lean());
     }
     if (req.method === 'POST' && url.pathname === '/api/support/messages') {
       if (!requireModels(res, SupportMessage) || !User) return;
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
-      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to contact Task Vault support.' });
+      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to contact PayQuarry support.' });
       const input = JSON.parse((await body(req, 8 * 1024 * 1024)).toString('utf8')), content = supportPayload(input);
       const created = await SupportMessage.create({ memberId: user._id, memberName: user.name, sender: 'member', ...content });
       return json(res, 201, created);
@@ -455,14 +455,14 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/admin/notifications') {
       if (!requireModels(res, Notification)) return;
       const items = await Notification.find({}).sort({ createdAt: -1 }).select('-readBy').lean();
-      return json(res, 200, items.map(item => ({ id: String(item._id), title: item.title, message: item.message, source: 'Task Vault', createdAt: item.createdAt })));
+      return json(res, 200, items.map(item => ({ id: String(item._id), title: item.title, message: item.message, source: 'PayQuarry', createdAt: item.createdAt })));
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/notifications') {
       if (!requireModels(res, Notification)) return;
       const input = JSON.parse((await body(req)).toString('utf8')), title = String(input.title || '').trim().slice(0, 100), message = String(input.message || '').trim().slice(0, 2000);
       if (title.length < 2 || message.length < 2) return json(res, 400, { error: 'Add a notification title and message.' });
-      const created = await Notification.create({ title, message, source: 'Task Vault' });
-      return json(res, 201, { id: String(created._id), title: created.title, message: created.message, source: 'Task Vault', createdAt: created.createdAt });
+      const created = await Notification.create({ title, message, source: 'PayQuarry' });
+      return json(res, 201, { id: String(created._id), title: created.title, message: created.message, source: 'PayQuarry', createdAt: created.createdAt });
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/support') {
       if (!requireModels(res, SupportMessage)) return;
@@ -614,7 +614,7 @@ const server = createServer(async (req, res) => {
           record.status = 'paid'; record.receipt = String(event.TransactionReceipt || event.TransactionID || event.receipt || '');
           record.paidAt = new Date(); await record.save();
         } else {
-          console.warn('HashPay callback did not match the pending Task Vault payment', { reference, amount: paid, accountMatches });
+          console.warn('HashPay callback did not match the pending PayQuarry payment', { reference, amount: paid, accountMatches });
         }
       }
       return json(res, 200, { received: true });
@@ -627,9 +627,9 @@ const server = createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': types[extname(path)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Permissions-Policy': 'camera=(self)' });
     res.end(file);
   } catch (error) {
-    console.error('Task Vault request failed:', error.message);
+    console.error('PayQuarry request failed:', error.message);
     json(res, error.message === 'Request too large' ? 413 : 400, { error: error.message || 'Request failed.' });
   }
 });
 const port = Number(process.env.PORT || 4173);
-server.listen(port, '0.0.0.0', () => console.log(`Task Vault listening on port ${port}`));
+server.listen(port, '0.0.0.0', () => console.log(`PayQuarry listening on port ${port}`));
