@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { extname, join, normalize } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -68,7 +68,28 @@ reconnectTimer.unref();
 function json(res, status, body) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); }
 function requireDatabase(res) { if (databaseReady && Payment) return true; json(res, 503, { error: 'Payment data is temporarily unavailable. The app is online and will retry MongoDB.', detail: databaseError }); return false; }
 function requireModels(res, model) { if (databaseReady && model) return true; json(res, 503, { error: 'Account and rewards data are temporarily unavailable. Please try again shortly.' }); return false; }
-const sessionSecret = process.env.SESSION_SECRET || randomBytes(32).toString('hex');
+let sessionSecretPersistent = Boolean(process.env.SESSION_SECRET?.trim());
+async function loadSessionSecret() {
+  if (sessionSecretPersistent) return process.env.SESSION_SECRET.trim();
+  const secretPath = join(process.env.DATA_DIR || join(root, 'data'), '.payquarry-session-secret');
+  try {
+    await mkdir(dirname(secretPath), { recursive: true });
+    try {
+      const stored = (await readFile(secretPath, 'utf8')).trim();
+      if (stored.length >= 32) { sessionSecretPersistent = true; return stored; }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const generated = randomBytes(48).toString('hex');
+    try { await writeFile(secretPath, generated, { flag: 'wx', mode: 0o600 }); sessionSecretPersistent = true; return generated; }
+    catch (error) {
+      if (error.code === 'EEXIST') { const stored = (await readFile(secretPath, 'utf8')).trim(); if (stored.length >= 32) { sessionSecretPersistent = true; return stored; } }
+      throw error;
+    }
+  } catch (error) {
+    console.warn(`Could not persist the PayQuarry session key in DATA_DIR: ${error.message}`);
+    return randomBytes(48).toString('hex');
+  }
+}
+const sessionSecret = await loadSessionSecret();
 // KYC images are encrypted before MongoDB storage using a key derived from the persistent session secret.
 // Keep SESSION_SECRET stable across deployments to retain access to pending identity submissions.
 const kycEncryptionKey = createHash('sha256').update('TaskVault KYC image encryption v1:').update(sessionSecret).digest();
@@ -233,7 +254,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/profile/kyc') {
       if (!requireModels(res, User)) return;
-      if (!process.env.SESSION_SECRET) return json(res, 503, { error: 'KYC uploads need a persistent SESSION_SECRET configured in the deployment environment.' });
+      if (!sessionSecretPersistent) return json(res, 503, { error: 'Secure KYC storage is unavailable. Configure SESSION_SECRET or a writable persistent DATA_DIR.' });
       const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
       if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in to submit KYC.' });
       if (user.kycStatus === 'Passed' || (user.kycStatus === 'Pending' && user.kycFront?.ciphertext && user.kycBack?.ciphertext && user.kycFace?.ciphertext)) return json(res, 409, { error: 'Your KYC submission is locked while it is under review or after it has passed.' });
@@ -246,25 +267,18 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/signup') {
       if (!requireModels(res, User)) return;
-      if (!process.env.SESSION_SECRET) return json(res, 503, { error: 'Account creation with encrypted ID uploads needs a persistent SESSION_SECRET configured in the deployment environment.' });
-      const input = JSON.parse((await body(req, 5 * 1024 * 1024)).toString('utf8'));
+      const input = JSON.parse((await body(req, 32 * 1024)).toString('utf8'));
       const email = String(input.email || '').trim().toLowerCase(), password = String(input.password || '');
-      const kycName = String(input.kycName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
-      const name = kycName;
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8) return json(res, 400, { error: 'Enter a valid email and a password of at least 8 characters.' });
-      if (kycName.length < 2) return json(res, 400, { error: 'Enter your full legal name as shown on your ID.' });
-      let kycFront, kycBack, kycFace;
-      try { kycFront = encryptKycImage(input.kycFront); kycBack = encryptKycImage(input.kycBack); kycFace = encryptKycImage(input.kycFace); }
-      catch (error) { return json(res, 400, { error: error.message }); }
       if (await User.findOne({ email })) return json(res, 409, { error: 'An account with that email already exists. Sign in instead.' });
       const salt = randomBytes(16).toString('hex'), passwordHash = scryptSync(password, salt, 64).toString('hex');
       let referralCode = randomBytes(4).toString('hex').toUpperCase();
       while (await User.exists({ referralCode })) referralCode = randomBytes(4).toString('hex').toUpperCase();
       const refCode = String(input.referralCode || '').trim().toUpperCase();
-      const user = await User.create({ name, email, passwordSalt: salt, passwordHash, referralCode, kycName, kycFront, kycBack, kycFace, kycFrontUploaded: true, kycBackUploaded: true, kycFaceUploaded: true, kycStatus: 'Pending', kycSubmittedAt: new Date(), balance: 0, earned: 0, points: 0, streak: 0, referrals: 0, activity: [] });
+      const user = await User.create({ name: 'Member', email, passwordSalt: salt, passwordHash, referralCode, kycStatus: 'Not submitted', balance: 0, earned: 0, points: 0, streak: 0, referrals: 0, activity: [] });
       const inviter = refCode ? await User.findOne({ referralCode: refCode, status: 'Active' }) : null;
       if (inviter && String(inviter._id) !== String(user._id)) {
-        inviter.referrals++; award(inviter, 0.78, 78, '🤝', `Referral joined: ${name}`); await inviter.save();
+        inviter.referrals++; award(inviter, 0.78, 78, '🤝', 'A new member joined through your invite'); await inviter.save();
         user.referredBy = inviter.referralCode; award(user, 0, 100, '🎉', 'Referral signup bonus'); await user.save();
       }
       setSession(res, req, 'tv_session', { uid: String(user._id) });
@@ -445,7 +459,7 @@ const server = createServer(async (req, res) => {
     const kycImageRoute = url.pathname.match(/^\/api\/admin\/users\/([\w-]+)\/kyc\/(front|back|face)$/);
     if (req.method === 'GET' && kycImageRoute) {
       if (!requireModels(res, User)) return;
-      if (!process.env.SESSION_SECRET) return json(res, 503, { error: 'Set the persistent SESSION_SECRET used to encrypt KYC uploads.' });
+      if (!sessionSecretPersistent) return json(res, 503, { error: 'Secure KYC storage is unavailable. Configure SESSION_SECRET or a writable persistent DATA_DIR.' });
       const field = `kyc${kycImageRoute[2][0].toUpperCase()}${kycImageRoute[2].slice(1)}`;
       const user = await User.findById(kycImageRoute[1]).select(`+${field}`);
       if (!user) return json(res, 404, { error: 'Member not found.' });
@@ -566,6 +580,10 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { status: databaseReady ? 'ok' : 'degraded', database: databaseReady, databaseName: process.env.MONGO_DB_NAME || 'task_vault', databaseMessage: databaseError, hashpayConfigured: Boolean(process.env.HASHPAY_API_KEY && process.env.HASHPAY_ACCOUNT_ID), webhookConfigured: Boolean(process.env.HASHPAY_WEBHOOK_SECRET) });
     if (req.method === 'POST' && url.pathname === '/api/payments/prompt') {
+      if (!requireModels(res, User)) return;
+      const token = readToken(req, 'tv_session'), member = token?.uid ? await User.findById(token.uid) : null;
+      if (!member || member.status !== 'Active') return json(res, 401, { error: 'Sign in to request an M-Pesa prompt.' });
+      if (!requireHuman(member, res)) return;
       if (!requireDatabase(res)) return;
       if (!(await getPlatformSettings()).depositsOpen) return json(res, 403, { error: 'M-Pesa deposits are currently paused.' });
       if (!process.env.HASHPAY_API_KEY || !process.env.HASHPAY_ACCOUNT_ID || !process.env.HASHPAY_WEBHOOK_SECRET || !(process.env.PUBLIC_BASE_URL || process.env.HASHPAY_WEBHOOK_URL)) return json(res, 503, { error: 'Payment service settings are incomplete.' });
