@@ -118,7 +118,7 @@ const taskTitles = [
 ];
 const TASKS = []; // Only admin-published videos are available as earnable tasks.
 const nairobiDate = (date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
-function publicMember(user) { return { id: user._id, name: user.kycName || user.name, username: user.username || '', email: user.email, hasProfilePhoto: Boolean(user.profilePhoto), profilePhotoUpdatedAt: user.profilePhotoUpdatedAt || null, status: user.status, humanVerified: Boolean(user.humanVerified), kycName: user.kycName || '', kycStatus: user.kycStatus || 'Not submitted', kycSubmittedAt: user.kycSubmittedAt || null, kycPassedAt: user.kycPassedAt || null, kycRewarded: Boolean(user.kycRewardedAt), hasKycFront: Boolean(user.kycFrontUploaded || user.kycFront?.ciphertext), hasKycBack: Boolean(user.kycBackUploaded || user.kycBack?.ciphertext), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', walletOwnerName: user.walletOwnerName || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
+function publicMember(user) { return { id: user._id, name: user.kycName || user.name, username: user.username || '', email: user.email, hasProfilePhoto: Boolean(user.profilePhoto), profilePhotoUpdatedAt: user.profilePhotoUpdatedAt || null, status: user.status, humanVerified: Boolean(user.humanVerified || user.kycStatus === 'Passed'), kycName: user.kycName || '', kycStatus: user.kycStatus || 'Not submitted', kycSubmittedAt: user.kycSubmittedAt || null, kycPassedAt: user.kycPassedAt || null, kycRewarded: Boolean(user.kycRewardedAt), hasKycFront: Boolean(user.kycFrontUploaded || user.kycFront?.ciphertext), hasKycBack: Boolean(user.kycBackUploaded || user.kycBack?.ciphertext), createdAt: user.createdAt, balance: user.balance, earned: user.earned, walletMethod: user.walletMethod || '', walletAddress: user.walletAddress || '', walletOwnerName: user.walletOwnerName || '', points: user.points, streak: user.streak, referrals: user.referrals, referralCode: user.referralCode, checkinDate: user.checkinDate || null, completedTasks: user.completedTasks, completedVideos: user.completedVideos, completedQuizzes: user.completedQuizzes, activity: user.activity.slice(-20).reverse() }; }
 async function getPlatformSettings() {
   if (!databaseReady || !PlatformSetting) return { ...cachedPlatformSettings };
   const saved = await PlatformSetting.findOne({ key: 'global' }).lean();
@@ -130,9 +130,8 @@ async function getPlatformSettings() {
   return { ...cachedPlatformSettings };
 }
 function requireHuman(user, res) {
-  if (user.kycStatus !== 'Passed') { json(res, 403, { error: 'KYC is still under review. Earning features unlock after approval.' }); return false; }
-  if (user.humanVerified) return true;
-  json(res, 403, { error: 'Complete the face scan before using earning features.' }); return false;
+  if (user.kycStatus === 'Passed') return true;
+  json(res, 403, { error: 'Identity review is still pending. Earning features unlock after KYC approval.' }); return false;
 }
 const money = n => `$${Number(n).toFixed(2)}`;
 const normalizeName = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
@@ -231,13 +230,6 @@ const server = createServer(async (req, res) => {
       if (!requireModels(res, User)) return;
       const token = readToken(req, 'tv_session'); const user = token?.uid ? await User.findById(token.uid) : null;
       return json(res, 200, { user: user && user.status === 'Active' ? publicMember(user) : null });
-    }
-    if (req.method === 'POST' && url.pathname === '/api/auth/verify-human') {
-      if (!requireModels(res, User)) return;
-      const token = readToken(req, 'tv_session'), user = token?.uid ? await User.findById(token.uid) : null;
-      if (!user || user.status !== 'Active') return json(res, 401, { error: 'Sign in before verifying your account.' });
-      user.humanVerified = true; user.humanVerifiedAt = new Date(); await user.save();
-      return json(res, 200, { user: publicMember(user) });
     }
     if (req.method === 'POST' && url.pathname === '/api/profile/kyc') {
       if (!requireModels(res, User)) return;
@@ -542,7 +534,7 @@ const server = createServer(async (req, res) => {
         if (input.kycStatus === 'Passed' && (!user.kycName || !user.kycFront?.ciphertext || !user.kycBack?.ciphertext)) return json(res, 400, { error: 'Both ID sides and the legal name must be present before KYC can pass.' });
         const now = new Date(), update = { $set: { kycStatus: input.kycStatus } };
         if (input.kycStatus === 'Passed') {
-          update.$set.kycPassedAt = now;
+          update.$set.kycPassedAt = now; update.$set.humanVerified = true; update.$set.humanVerifiedAt = now;
           if (!user.kycRewardedAt) { update.$set.kycRewardedAt = now; update.$inc = { balance: 1, earned: 1 }; update.$push = { activity: { $each: [{ icon: '✨', title: 'KYC verification reward', meta: 'Just now', amount: '+ $1.00' }], $slice: -30 } }; }
         }
         const changed = await User.updateOne({ _id: user._id, kycStatus: 'Pending' }, update);
