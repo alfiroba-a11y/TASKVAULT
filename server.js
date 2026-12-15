@@ -126,7 +126,7 @@ function setSession(res, req, name, data) {
   res.setHeader('Set-Cookie', `${name}=${encodeURIComponent(signedToken({ ...data, exp: Date.now() + 1000 * 60 * 60 * 24 * 14 }))}; HttpOnly; SameSite=Lax; Path=/; Max-Age=1209600${secure ? '; Secure' : ''}`);
 }
 function clearSession(res, req, name) { const secure = requestIsSecure(req); res.setHeader('Set-Cookie', `${name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure ? '; Secure' : ''}`); }
-const categories = ['Survey', 'Discovery', 'Lifestyle', 'Shopping', 'Learning', 'Entertainment', 'Community', 'Technology', 'Travel', 'Food'];
+const categories = ['Survey', 'Discovery', 'Lifestyle', 'Shopping', 'Learning', 'Academic', 'AI Training', 'Entertainment', 'Community', 'Technology', 'Travel', 'Food'];
 const taskTitles = [
   'Explore a new mobile wallet','Tell us your weekend plans','Discover a local coffee brand','Try a short product finder','Share your streaming picks','Explore a greener commute','Vote on a new app feature','Browse a home essentials collection','Complete a five question survey','Discover a new music playlist',
   'Compare two everyday products','Tell us how you shop online','Explore a digital learning app','Choose your favorite snack','Try a quick travel quiz','Review a new landing page','Share your favorite local spots','Discover a wellness routine','Explore a new budgeting tip','Choose the best package design',
@@ -523,7 +523,7 @@ const server = createServer(async (req, res) => {
       const directFile = Boolean(parsed && parsed.protocol === 'https:' && /\.(mp4|webm)(?:$|\?)/i.test(parsed.href));
       const videoUrl = isTikTok && tiktokId ? `https://www.tiktok.com/player/v1/${tiktokId}?controls=1&progress_bar=1&play_button=1&timestamp=1` : rawVideoUrl;
       const validUrl = isTikTok ? Boolean(tiktokId) : directFile;
-      const allowedCategories = ['Survey', 'Discovery', 'Lifestyle', 'Shopping', 'Learning', 'Entertainment', 'Community', 'Technology', 'Travel', 'Food'];
+      const allowedCategories = ['Survey', 'Discovery', 'Lifestyle', 'Shopping', 'Learning', 'Academic', 'AI Training', 'Entertainment', 'Community', 'Technology', 'Travel', 'Food'];
       const watchReward = Number(input.watchReward), quizReward = Number(input.quizReward || 0), questions = Array.isArray(input.questions) ? input.questions.slice(0, 5).map(q => ({ prompt: String(q.prompt || '').trim().slice(0, 500), answer: String(q.answer || '').trim().slice(0, 200) })).filter(q => q.prompt && q.answer) : [];
       if (title.length < 2 || !validUrl || !allowedCategories.includes(category) || !Number.isFinite(watchReward) || watchReward < 0 || watchReward > 100 || !Number.isFinite(quizReward) || quizReward < 0 || quizReward > 100) return json(res, 400, { error: 'Add a title, an MP4/WebM or TikTok URL, a category, and valid reward rates from $0 to $100.' });
       const video = await Video.create({ title, description, videoUrl, category, provider: isTikTok ? 'tiktok' : 'file', watchReward, quizReward, questions, status: 'Live' }); return json(res, 201, video);
