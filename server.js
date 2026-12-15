@@ -156,7 +156,7 @@ function requireHuman(user, res) {
 }
 const money = n => `$${Number(n).toFixed(2)}`;
 const normalizeName = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
-function award(user, amount, points, icon, title) { user.balance = Number((user.balance + amount).toFixed(2)); user.earned = Number((user.earned + amount).toFixed(2)); user.points += points; user.activity.push({ icon, title, meta: 'Just now', amount: `+ ${amount ? money(amount) : `${points} points`}` }); user.activity = user.activity.slice(-30); }
+function award(user, amount, points, icon, title) { user.balance = Number((user.balance + amount).toFixed(2)); user.earned = Number((user.earned + amount).toFixed(2)); user.points += points; user.activity.push({ icon, title, meta: 'Just now', createdAt: new Date().toISOString(), amount: `+ ${amount ? money(amount) : `${points} points`}` }); user.activity = user.activity.slice(-30); }
 async function body(req, max = 10000) {
   const chunks = []; let size = 0;
   for await (const chunk of req) { size += chunk.length; if (size > max) throw new Error('Request too large'); chunks.push(chunk); }
@@ -552,7 +552,7 @@ const server = createServer(async (req, res) => {
         const now = new Date(), update = { $set: { kycStatus: input.kycStatus } };
         if (input.kycStatus === 'Passed') {
           update.$set.kycPassedAt = now; update.$set.humanVerified = true; update.$set.humanVerifiedAt = now;
-          if (!user.kycRewardedAt) { update.$set.kycRewardedAt = now; update.$inc = { balance: 1, earned: 1 }; update.$push = { activity: { $each: [{ icon: '✨', title: 'KYC verification reward', meta: 'Just now', amount: '+ $1.00' }], $slice: -30 } }; }
+          if (!user.kycRewardedAt) { update.$set.kycRewardedAt = now; update.$inc = { balance: 1, earned: 1 }; update.$push = { activity: { $each: [{ icon: '✨', title: 'KYC verification reward', meta: 'Just now', createdAt: now, amount: '+ $1.00' }], $slice: -30 } }; }
         }
         const changed = await User.updateOne({ _id: user._id, kycStatus: 'Pending' }, update);
         if (changed.modifiedCount !== 1) return json(res, 409, { error: 'This KYC request was already reviewed.' });
