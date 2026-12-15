@@ -1,5 +1,5 @@
-const CACHE = 'payquarry-shell-v42';
-const SHELL = ['/', '/app.js?v=20261215-27', '/manifest.webmanifest', '/payquarry-icon-192.png', '/payquarry-icon-512.png', '/payquarry-mark.png', '/payquarry-logo.png'];
+const CACHE = 'payquarry-shell-v43';
+const SHELL = ['/', '/app.js?v=20261215-28', '/manifest.webmanifest', '/payquarry-icon-192.png', '/payquarry-icon-512.png', '/payquarry-mark.png', '/payquarry-logo.png'];
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(Promise.all([caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))), self.clients.claim()])));
 self.addEventListener('fetch', event => {
